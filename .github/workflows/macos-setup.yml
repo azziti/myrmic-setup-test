@@ -1,0 +1,80 @@
+# Runs the macOS column of the Myrmic Workshop Setup Guide (Frankfurt, 2 Dec 2026)
+# on a fresh Intel Mac and a fresh Apple Silicon Mac. No USB / board steps.
+name: macOS setup guide test
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  setup-guide:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]   # Intel, Apple Silicon
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Machine
+        run: uname -m; sw_vers
+
+      - name: "Step 1: system tools (xcode-select is preinstalled on runners)"
+        run: |
+          brew install llvm
+          L="$(brew --prefix llvm)"
+          # the four ~/.zshrc lines from the guide
+          echo "CC_riscv32imac_unknown_none_elf=$L/bin/clang"         >> "$GITHUB_ENV"
+          echo "AR_riscv32imac_unknown_none_elf=$L/bin/llvm-ar"       >> "$GITHUB_ENV"
+          echo "RANLIB_riscv32imac_unknown_none_elf=$L/bin/llvm-ranlib" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$L/lib"                                  >> "$GITHUB_ENV"
+          "$L/bin/clang" --version | head -1
+
+      - name: "Step 2: Rust"
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: "Step 3: Myrmic CLI 0.7.1"
+        run: |
+          cargo install --locked --tag myrmic/v0.7.1 \
+              --git https://github.com/peeriot/myrmic myrmic-cli
+          myrmic --version
+
+      - name: "Step 6: workshop code"
+        run: cd ~ && git clone https://github.com/peeriot/myrmic-workshop
+
+      - name: "Step 7: build check"
+        run: |
+          cd ~
+          myrmic new setup-check -f
+          cd setup-check
+          cargo update -p esp-hal \
+              --precise 2d554a6b3bfff7b73d76ba97db158ff280f01876
+          myrmic build
+
+      - name: "Extra: WASM Cell for a Linux/macOS runtime"
+        run: |
+          cd ~ && myrmic new hello-cell && cd hello-cell
+          myrmic build
+          find target -name "*.wasm" | head -1
+
+      - name: "Step 8: wamrc 2.4.4 (macOS download)"
+        run: |
+          cd ~/Downloads 2>/dev/null || { mkdir -p ~/Downloads && cd ~/Downloads; }
+          url=https://github.com/bytecodealliance/wasm-micro-runtime/releases/download/WAMR-2.4.4
+          curl -fLO $url/wamrc-2.4.4-x86_64-macos-13.tar.gz
+          tar -xzf wamrc-2.4.4-x86_64-macos-13.tar.gz
+          sudo install -m 755 wamrc /usr/local/bin/wamrc
+          if ! wamrc --version; then
+            echo "::warning::wamrc did not run as-is. Trying with Rosetta (guide may need a note)."
+            sudo softwareupdate --install-rosetta --agree-to-license
+            wamrc --version
+          fi
+
+      - name: "Step 8: WASM Cell for the ESP32 board"
+        run: |
+          cd ~/hello-cell
+          myrmic build --platform riscv32imac
+          find . -name "*.aot" | head -1
