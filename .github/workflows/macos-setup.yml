@@ -1,5 +1,6 @@
-# Runs the macOS column of the Myrmic Workshop Setup Guide (Frankfurt, 2 Dec 2026)
-# on a fresh Intel Mac and a fresh Apple Silicon Mac. No USB / board steps.
+# Myrmic Workshop Setup Guide, macOS column, with the proposed fixes:
+#  - Step 1: Homebrew LLVM first on PATH (one line) instead of the four exports
+#  - Step 8: Intel = ready-made wamrc download; Apple Silicon = wamrc built from source (LLVM 18)
 name: macOS setup guide test
 on:
   push:
@@ -11,9 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-15-intel, macos-15]   # Intel, Apple Silicon
-        fix: [path-only, path-and-libclang]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -21,20 +21,14 @@ jobs:
       - name: Machine
         run: uname -m; sw_vers
 
-      - name: "Step 1: system tools (variant ${{ matrix.fix }})"
+      - name: "Step 1: system tools"
         run: |
           brew install llvm
-          L="$(brew --prefix llvm)"
-          # proposed guide fix: Homebrew LLVM first on PATH (one line in ~/.zshrc)
-          echo "$L/bin" >> "$GITHUB_PATH"
-          if [ "${{ matrix.fix }}" = "path-and-libclang" ]; then echo "LIBCLANG_PATH=$L/lib" >> "$GITHUB_ENV"; fi
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
 
-      - name: "Check which clang is used"
-        run: which clang; clang --version | head -1; clang --print-targets | grep -i riscv32 || echo "no riscv32 in this clang"
-
-      - name: "Step 2: Rust"
+      - name: "Step 2: Rust (only 1.98.1, minimal)"
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.98.1 --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: "Step 3: Myrmic CLI 0.7.1"
@@ -48,31 +42,36 @@ jobs:
 
       - name: "Step 7: build check"
         run: |
-          cd ~
-          myrmic new setup-check -f
-          cd setup-check
-          cargo update -p esp-hal \
-              --precise 2d554a6b3bfff7b73d76ba97db158ff280f01876
+          cd ~ && myrmic new setup-check -f && cd setup-check
+          cargo update -p esp-hal --precise 2d554a6b3bfff7b73d76ba97db158ff280f01876
           myrmic build
 
-      - name: "Extra: WASM Cell for a Linux/macOS runtime"
-        run: |
-          cd ~ && myrmic new hello-cell && cd hello-cell
-          myrmic build
-          find target -name "*.wasm" | head -1
+      - name: "WASM Cell for a runtime"
+        run: cd ~ && myrmic new hello-cell && cd hello-cell && myrmic build && find target -name "*.wasm" | head -1
 
-      - name: "Step 8: wamrc 2.4.4 (macOS download)"
+      - name: "Step 8 (Intel): ready-made wamrc"
+        if: runner.arch == 'X64'
         run: |
-          cd ~/Downloads 2>/dev/null || { mkdir -p ~/Downloads && cd ~/Downloads; }
+          mkdir -p ~/Downloads && cd ~/Downloads
           url=https://github.com/bytecodealliance/wasm-micro-runtime/releases/download/WAMR-2.4.4
           curl -fLO $url/wamrc-2.4.4-x86_64-macos-13.tar.gz
           tar -xzf wamrc-2.4.4-x86_64-macos-13.tar.gz
           sudo install -m 755 wamrc /usr/local/bin/wamrc
-          if ! wamrc --version; then
-            echo "::warning::wamrc did not run as-is. Trying with Rosetta (guide may need a note)."
-            sudo softwareupdate --install-rosetta --agree-to-license
-            wamrc --version
-          fi
+          wamrc --version
+
+      - name: "Step 8 (Apple Silicon): wamrc from source"
+        if: runner.arch == 'ARM64'
+        run: |
+          brew install llvm@18 cmake ninja
+          cd ~
+          curl -fsSL https://github.com/bytecodealliance/wasm-micro-runtime/archive/refs/tags/WAMR-2.4.4.tar.gz | tar -xz
+          src="$PWD/wasm-micro-runtime-WAMR-2.4.4"
+          mkdir -p "$src/core/deps/llvm"
+          ln -sfn "$(brew --prefix llvm@18)" "$src/core/deps/llvm/build"
+          cmake -S "$src/wamr-compiler" -B wamrc-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          time cmake --build wamrc-build
+          sudo install -m 755 wamrc-build/wamrc /usr/local/bin/wamrc
+          wamrc --version
 
       - name: "Step 8: WASM Cell for the ESP32 board"
         run: |
