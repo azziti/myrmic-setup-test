@@ -11,6 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-15-intel, macos-15]   # Intel, Apple Silicon
+        fix: [path-only, path-and-libclang]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -20,16 +21,16 @@ jobs:
       - name: Machine
         run: uname -m; sw_vers
 
-      - name: "Step 1: system tools (xcode-select is preinstalled on runners)"
+      - name: "Step 1: system tools (variant ${{ matrix.fix }})"
         run: |
           brew install llvm
           L="$(brew --prefix llvm)"
-          # the four ~/.zshrc lines from the guide
-          echo "CC_riscv32imac_unknown_none_elf=$L/bin/clang"         >> "$GITHUB_ENV"
-          echo "AR_riscv32imac_unknown_none_elf=$L/bin/llvm-ar"       >> "$GITHUB_ENV"
-          echo "RANLIB_riscv32imac_unknown_none_elf=$L/bin/llvm-ranlib" >> "$GITHUB_ENV"
-          echo "LIBCLANG_PATH=$L/lib"                                  >> "$GITHUB_ENV"
-          "$L/bin/clang" --version | head -1
+          # proposed guide fix: Homebrew LLVM first on PATH (one line in ~/.zshrc)
+          echo "$L/bin" >> "$GITHUB_PATH"
+          if [ "${{ matrix.fix }}" = "path-and-libclang" ]; then echo "LIBCLANG_PATH=$L/lib" >> "$GITHUB_ENV"; fi
+
+      - name: "Check which clang is used"
+        run: which clang; clang --version | head -1; clang --print-targets | grep -i riscv32 || echo "no riscv32 in this clang"
 
       - name: "Step 2: Rust"
         run: |
